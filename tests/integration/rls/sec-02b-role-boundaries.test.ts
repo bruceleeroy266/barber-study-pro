@@ -141,6 +141,19 @@ describe('SEC-RELEASE-02B operational RLS', () => {
   })
 
 
+  test('escalation table retains school-scoped reads without client truncation', () => {
+    expect(localSql(`
+      SELECT (ARRAY[
+        has_table_privilege('authenticated', 'public.instructor_escalations', 'SELECT'),
+        has_table_privilege('anon', 'public.instructor_escalations', 'SELECT'),
+        has_table_privilege('authenticated', 'public.instructor_escalations', 'TRUNCATE'),
+        has_table_privilege('anon', 'public.instructor_escalations', 'TRUNCATE'),
+        (SELECT relrowsecurity FROM pg_catalog.pg_class
+          WHERE oid = 'public.instructor_escalations'::regclass)
+      ])::text;
+    `)).toBe('{t,f,f,f,t}')
+  })
+
   test.each(staffCases)('$role reads same-school diagnostics but no foreign student records', async ({ role, own, foreign }) => {
     const client = await createAuthenticatedClient(TEST_ACTORS[role])
     for (const [table, ownId, foreignId] of [
