@@ -24,6 +24,7 @@ import {
   cleanupTestEnvironment,
   createAuthenticatedClient,
   getServiceClient,
+  resolveActorId,
 } from '../setup/db-helpers'
 import { TEST_ACTORS, TEST_SCHOOLS } from '../setup/test-actors'
 
@@ -178,7 +179,7 @@ describe('Platform admin cross-school access (role=admin, school_id IS NULL)', (
       const { data } = await client
         .from('profiles')
         .update({ full_name: 'SHOULD NOT PERSIST' })
-        .eq('id', TEST_ACTORS.STUDENT_A.profileId)
+        .eq('id', resolveActorId('STUDENT_A'))
         .select('id')
 
       // SELECT-only grant: zero rows written.
@@ -188,7 +189,7 @@ describe('Platform admin cross-school access (role=admin, school_id IS NULL)', (
       const { data: after } = await service
         .from('profiles')
         .select('full_name')
-        .eq('id', TEST_ACTORS.STUDENT_A.profileId)
+        .eq('id', resolveActorId('STUDENT_A'))
         .single()
       expect(after?.full_name).not.toBe('SHOULD NOT PERSIST')
     })
@@ -197,7 +198,7 @@ describe('Platform admin cross-school access (role=admin, school_id IS NULL)', (
       const client = await createAuthenticatedClient(TEST_ACTORS.PLATFORM_ADMIN)
 
       const { error } = await client.from('students').insert({
-        profile_id: TEST_ACTORS.PLATFORM_ADMIN.profileId,
+        profile_id: resolveActorId('PLATFORM_ADMIN'),
         school_id: TEST_SCHOOLS.SCHOOL_A.id,
       })
 
@@ -277,7 +278,7 @@ describe('Platform admin cross-school access (role=admin, school_id IS NULL)', (
       expect(error).toBeNull()
       // Student sees at most their own domain record, never classmates'.
       for (const row of data ?? []) {
-        expect(row.profile_id).toBe(TEST_ACTORS.STUDENT_A.profileId)
+        expect(row.profile_id).toBe(resolveActorId('STUDENT_A'))
       }
     })
 

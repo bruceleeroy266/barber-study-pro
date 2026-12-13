@@ -131,15 +131,15 @@ export async function createTestActors(): Promise<void> {
 
   for (const [actorKey, actor] of Object.entries(TEST_ACTORS)) {
     let actualUserId: string
-    
+
     // Check if user already exists by email
     const { data: existingUsers } = await client.auth.admin.listUsers()
     const existingUser = existingUsers?.users?.find(u => u.email === actor.email)
-    
+
     if (existingUser) {
       console.log(`[TestSetup] Actor ${actor.email} already exists, using existing ID...`)
       actualUserId = existingUser.id
-      
+
       // Update password to ensure it's correct
       const { error: updateError } = await client.auth.admin.updateUserById(actualUserId, {
         password: actor.password,
@@ -167,7 +167,7 @@ export async function createTestActors(): Promise<void> {
       if (authError) {
         throw new Error(`Failed to create auth user ${actor.email}: ${authError.message}`)
       }
-      
+
       actualUserId = authData.user.id
     }
 
@@ -178,12 +178,16 @@ export async function createTestActors(): Promise<void> {
     // We just need to update it with the correct role and school_id
     const { error: profileError } = await client
       .from('profiles')
-      .update({
+      .upsert({
+        id: actualUserId,
+        email: actor.email,
+        full_name: actor.fullName,
         role: actor.role,
         school_id: actor.schoolId,
+        approval_status: 'approved',
+        is_disabled: false,
         updated_at: new Date().toISOString(),
-      })
-      .eq('id', actualUserId)
+      }, { onConflict: 'id' })
 
     if (profileError) {
       throw new Error(`Failed to update profile for ${actor.email}: ${profileError.message}`)
@@ -191,7 +195,7 @@ export async function createTestActors(): Promise<void> {
 
     // Create domain records (students/instructors)
     // Use the actual auth user ID
-    
+
     if (actor.role === 'student' && actor.domainId && actor.schoolId) {
       const { error: studentError } = await client
         .from('students')
@@ -240,45 +244,57 @@ export async function createTestActors(): Promise<void> {
 }
 
 /**
- * Deletes all test actors from the database.
+ * Attempts to delete test actors, reporting any retained identities.
+ * Immutable academic evidence must not be bypassed during cleanup.
  */
 export async function deleteTestActors(): Promise<void> {
   const client = getServiceClient()
+  const failures: string[] = []
 
   console.log('[TestSetup] Deleting test actors...')
 
-  for (const actor of Object.values(TEST_ACTORS)) {
-    // Look up the actual auth user ID by email
-    const { data: userData } = await client.auth.admin.listUsers()
-    const actualUser = userData?.users?.find(u => u.email === actor.email)
-    const actualUserId = actualUser?.id
-
-    if (!actualUserId) {
-      console.log(`[TestSetup] Actor ${actor.email} not found, skipping...`)
-      continue
+  try {
+    // Read all pages before deleting so pagination cannot skip users.
+    const actorsByEmail = new Map<string, string>()
+    const perPage = 100
+    for (let page = 1; ; page++) {
+      const { data, error } = await client.auth.admin.listUsers({ page, perPage })
+      if (error) {
+        throw new Error(`Actor lookup failed: ${error.message}`)
+      }
+      for (const user of data.users) {
+        if (user.email) actorsByEmail.set(user.email, user.id)
+      }
+      if (data.users.length < perPage) break
     }
 
-    // Delete domain records first (due to FK constraints)
-    if (actor.role === 'student') {
-      await client.from('students').delete().eq('profile_id', actualUserId)
+    for (const actor of Object.values(TEST_ACTORS)) {
+      const actualUserId = actorsByEmail.get(actor.email)
+      if (!actualUserId) {
+        console.log(`[TestSetup] Actor not found: ${actor.email}`)
+        continue
+      }
+
+      // Avoid separate domain/profile deletes that could leave partial identities.
+      // Database constraints and immutable evidence remain authoritative.
+      const { error } = await client.auth.admin.deleteUser(actualUserId)
+      if (error) {
+        failures.push(`${actor.email}: ${error.message}`)
+        console.warn(`[TestSetup] Actor deletion failed: ${actor.email}`)
+        continue
+      }
+
+      console.log(`[TestSetup] Actor deletion request succeeded: ${actor.email}`)
     }
-    if (actor.role === 'instructor') {
-      await client.from('instructors').delete().eq('profile_id', actualUserId)
-    }
-
-    // Delete profile
-    await client.from('profiles').delete().eq('id', actualUserId)
-
-    // Delete auth user
-    await client.auth.admin.deleteUser(actualUserId)
-
-    console.log(`[TestSetup] Deleted actor: ${actor.email}`)
+  } finally {
+    resolvedActorIds.clear()
   }
 
-  // Clear the resolved ID cache
-  resolvedActorIds.clear()
+  if (failures.length > 0) {
+    throw new Error(`Test cleanup incomplete:\n${failures.join('\n')}`)
+  }
 
-  console.log('[TestSetup] All test actors deleted')
+  console.log('[TestSetup] All test actor deletion requests succeeded')
 }
 
 /**
@@ -415,6 +431,22 @@ export async function setupTestEnvironment(): Promise<void> {
  */
 export async function cleanupTestEnvironment(): Promise<void> {
   console.log('[TestSetup] Cleaning up test environment...')
+
+  if (process.env.ASCYN_DISPOSABLE_RUNNER === 'true') {
+    const env = getTestEnvironment()
+
+    if (
+      env.supabaseUrl !== 'http://127.0.0.1:55321' ||
+      process.env.ASCYN_TEST_ENVIRONMENT !== 'true'
+    ) {
+      throw new Error('Unsafe disposable runner configuration.')
+    }
+
+    resolvedActorIds.clear()
+    console.log('[TestSetup] Test records retained for guarded database reset.')
+    return
+  }
+
   await deleteTestActors()
   console.log('[TestSetup] Test environment cleanup complete')
 }

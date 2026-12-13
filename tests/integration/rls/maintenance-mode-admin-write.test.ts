@@ -4,9 +4,8 @@
  * Verifies migration 20261017120000_restrict_maintenance_mode_admin_write:
  *
  *   The global maintenance_mode write policy must require platform-level
- *   administrators: profiles.role='admin' AND school_id IS NULL
- *   (is_platform_admin()), or role='platform_super_admin'
- *   (is_platform_super_admin()).
+ *   administrators: profiles.role='admin' AND school_id IS NULL.
+ *   The platform_super_admin role is reserved by the schema.
  *
  *   Before the migration the policy used a bare profiles.role='admin' check:
  *   any school-attached admin could modify the platform-global maintenance
@@ -14,8 +13,8 @@
  *
  *   NEGATIVE: school-attached admin (role='admin', school_id set), instructor,
  *   student, and anonymous clients cannot INSERT/UPDATE/DELETE maintenance_mode.
- *   POSITIVE: platform admin (role='admin', school_id IS NULL) and
- *   platform_super_admin CAN write. Read paths are unchanged for every role.
+ *   POSITIVE: platform admin (role='admin', school_id IS NULL) can write.
+ *   The reserved role must remain unavailable.
  *
  * Requires a real test Supabase (see tests/integration/setup) with migration
  * 20261017120000_restrict_maintenance_mode_admin_write applied (standard
@@ -38,9 +37,7 @@ import {
 import { TEST_ACTORS, TEST_SCHOOLS } from '../setup/test-actors'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-// Custom fixture actors required by this suite (not part of TEST_ACTORS):
-// the defect actor needs role='admin' WITH a school (bare-role defect path),
-// and the access-fix actor needs role='platform_super_admin'.
+// This fixture deliberately combines the supported admin role with a school.
 const SCHOOL_ATTACHED_ADMIN = {
   email: 'sec1-school-attached-admin@ascyn-test.local',
   password: 'Test1234!',
@@ -49,18 +46,11 @@ const SCHOOL_ATTACHED_ADMIN = {
   schoolId: TEST_SCHOOLS.SCHOOL_A.id as string | null,
 }
 
-const PLATFORM_SUPER_ADMIN = {
-  email: 'sec1-platform-super-admin@ascyn-test.local',
-  password: 'Test1234!',
-  fullName: 'SEC1 Platform Super Admin',
-  role: 'platform_super_admin' as const,
-  schoolId: null as string | null,
-}
-
 let maintenanceRowId: string
+let schoolAttachedAdminId: string
 const customUserIds: string[] = []
 
-async function ensureActor(actor: typeof SCHOOL_ATTACHED_ADMIN | typeof PLATFORM_SUPER_ADMIN) {
+async function ensureActor(actor: typeof SCHOOL_ATTACHED_ADMIN) {
   const service = getServiceClient()
   const { data: users } = await service.auth.admin.listUsers()
   let user = users?.users?.find((u) => u.email === actor.email)
@@ -82,7 +72,15 @@ async function ensureActor(actor: typeof SCHOOL_ATTACHED_ADMIN | typeof PLATFORM
   // Enforce exact contract fields on the profile (id = auth user id).
   const { error: profileError } = await service
     .from('profiles')
-    .upsert({ id: user.id, role: actor.role, school_id: actor.schoolId }, { onConflict: 'id' })
+    .upsert({
+      id: user.id,
+      email: actor.email,
+      full_name: actor.fullName,
+      role: actor.role,
+      school_id: actor.schoolId,
+      approval_status: 'approved',
+      is_disabled: false,
+    }, { onConflict: 'id' })
   if (profileError) throw new Error(`Failed to upsert profile for ${actor.email}: ${profileError.message}`)
 
   customUserIds.push(user.id)
@@ -92,8 +90,7 @@ async function ensureActor(actor: typeof SCHOOL_ATTACHED_ADMIN | typeof PLATFORM
 beforeAll(async () => {
   assertTestEnvironment()
   await setupTestEnvironment()
-  await ensureActor(SCHOOL_ATTACHED_ADMIN)
-  await ensureActor(PLATFORM_SUPER_ADMIN)
+  schoolAttachedAdminId = await ensureActor(SCHOOL_ATTACHED_ADMIN)
 
   const service = getServiceClient()
   const { data, error } = await service.from('maintenance_mode').select('id').limit(1).single()
@@ -209,15 +206,14 @@ describe('maintenance_mode_admin_write RLS (migration 20261017120000)', () => {
       expect((data ?? []).length).toBeGreaterThanOrEqual(1)
     })
 
-    test('T10: platform_super_admin CAN UPDATE (access fix — previously denied under the bare role check)', async () => {
-      const client = await createAuthenticatedClient({
-        ...PLATFORM_SUPER_ADMIN,
-        id: '',
-        profileId: '',
-      } as never)
-      const { data, error } = await updateAs(client)
-      expect(error).toBeNull()
-      expect(data).toHaveLength(1)
+    test('T10: the database rejects assignment of the reserved platform_super_admin role', async () => {
+      const { error } = await getServiceClient()
+        .from('profiles')
+        .update({ role: 'platform_super_admin' })
+        .eq('id', schoolAttachedAdminId)
+
+      expect(error?.code).toBe('23514')
+      expect(error?.message).toContain('profiles_role_check')
     })
   })
 })

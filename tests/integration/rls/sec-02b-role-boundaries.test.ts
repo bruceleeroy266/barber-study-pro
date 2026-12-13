@@ -109,6 +109,38 @@ describe('SEC-RELEASE-02B operational RLS', () => {
     { role: 'SCHOOL_ADMIN_B', own: 'B', foreign: 'A' },
   ] as const
 
+  describe('grade category visibility', () => {
+    test.each(staffCases)('$role sees exactly its own school category', async ({ role, own }) => {
+      const client = await createAuthenticatedClient(TEST_ACTORS[role])
+      const { data, error } = await client.from('grade_categories')
+        .select('id').in('id', [categories.A, categories.B])
+
+      expect(error).toBeNull()
+      expect(data?.map(row => row.id)).toEqual([categories[own]])
+    })
+
+    test('platform admin sees the seeded categories from both schools', async () => {
+      const client = await createAuthenticatedClient(TEST_ACTORS.PLATFORM_ADMIN)
+      const { data, error } = await client.from('grade_categories')
+        .select('id').in('id', [categories.A, categories.B])
+
+      expect(error).toBeNull()
+      expect(data?.map(row => row.id).sort()).toEqual([categories.A, categories.B].sort())
+    })
+
+    test('table privileges allow authenticated reads but not anonymous reads or client truncation', () => {
+      expect(localSql(`
+        SELECT (ARRAY[
+          has_table_privilege('authenticated', 'public.grade_categories', 'SELECT'),
+          has_table_privilege('anon', 'public.grade_categories', 'SELECT'),
+          has_table_privilege('authenticated', 'public.grade_categories', 'TRUNCATE'),
+          has_table_privilege('anon', 'public.grade_categories', 'TRUNCATE')
+        ])::text;
+      `)).toBe('{t,f,f,f}')
+    })
+  })
+
+
   test.each(staffCases)('$role reads same-school diagnostics but no foreign student records', async ({ role, own, foreign }) => {
     const client = await createAuthenticatedClient(TEST_ACTORS[role])
     for (const [table, ownId, foreignId] of [
