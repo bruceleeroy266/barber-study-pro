@@ -435,10 +435,16 @@ export async function cleanupTestEnvironment(): Promise<void> {
   if (process.env.ASCYN_DISPOSABLE_RUNNER === 'true') {
     const env = getTestEnvironment()
 
-    if (
-      env.supabaseUrl !== 'http://127.0.0.1:55321' ||
-      process.env.ASCYN_TEST_ENVIRONMENT !== 'true'
-    ) {
+    const db = new URL(env.databaseUrl)
+    const miniMeRunner = env.supabaseUrl === 'http://127.0.0.1:55321' &&
+      db.hostname === '127.0.0.1' && db.port === '55322'
+    const hostedCiRunner = process.env.GITHUB_ACTIONS === 'true' &&
+      process.env.ASCYN_CI_RUNNER_ENVIRONMENT === 'github-hosted' &&
+      process.env.RUNNER_OS === 'Linux' &&
+      env.supabaseUrl === 'http://127.0.0.1:54321' &&
+      ['127.0.0.1', 'localhost'].includes(db.hostname) && db.port === '54322'
+
+    if (process.env.ASCYN_TEST_ENVIRONMENT !== 'true' || (!miniMeRunner && !hostedCiRunner)) {
       throw new Error('Unsafe disposable runner configuration.')
     }
 
